@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "message.email.v1.schema.json",
+  "title": "service-sender message.email.v1 payload",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "job_id",
+    "channel",
+    "type",
+    "from",
+    "to",
+    "reply_to",
+    "subject",
+    "text_body",
+    "html_body",
+    "attachments",
+    "app_name",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "job_id": { "type": "string", "format": "uuid" },
+    "channel": { "type": "string", "const": "email" },
+    "type": {
+      "type": "string",
+      "enum": ["campaign", "info", "notification", "otp", "password_reset"]
+    },
+    "from": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["email", "name"],
+      "properties": {
+        "email": { "type": "string", "format": "email" },
+        "name": { "type": "string" }
+      }
+    },
+    "to": { "type": "string", "format": "email" },
+    "reply_to": { "type": ["string", "null"], "format": "email" },
+    "subject": { "type": "string", "maxLength": 200 },
+    "text_body": { "type": "string", "maxLength": 10000 },
+    "html_body": { "type": "string", "maxLength": 50000 },
+    "attachments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "content_base64"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 255 },
+          "content_base64": { "type": "string", "contentEncoding": "base64" }
+        }
+      }
+    },
+    "app_name": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "created_at": { "type": "string", "format": "date-time" }
+  }
+}
