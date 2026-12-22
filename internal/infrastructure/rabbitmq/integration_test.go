@@ -232,7 +232,7 @@ func publishMainWithHeaders(t *testing.T, raw, routingKey string, body []byte, h
 	t.Helper()
 	conn, channel := integrationChannel(t, raw)
 	defer closeIntegrationChannel(channel, conn)
-	if err := channel.Publish("messages", routingKey, false, false, amqp.Publishing{Headers: headers, Body: body, DeliveryMode: amqp.Persistent}); err != nil {
+	if err := channel.Publish("messages", routingKey, false, false, amqp.Publishing{Headers: headers, MessageId: "test-message", Body: body, DeliveryMode: amqp.Persistent}); err != nil {
 		t.Fatal(err)
 	}
 }
