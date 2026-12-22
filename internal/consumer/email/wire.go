@@ -14,16 +14,6 @@ import (
 	emailservice "worker-sender/internal/services/email"
 )
 
-var Policy = domainemail.Policy
-
-func PolicyWithDelays(delays ...time.Duration) func() domainmessage.Policy {
-	return func() domainmessage.Policy {
-		policy := domainemail.Policy()
-		policy.Delays = append([]time.Duration(nil), delays...)
-		return policy
-	}
-}
-
 func retryQueues(policy domainmessage.Policy) []rabbitmq.RetryQueue {
 	queues := make([]rabbitmq.RetryQueue, 0, len(policy.Delays))
 	for _, delay := range policy.Delays {
@@ -31,6 +21,16 @@ func retryQueues(policy domainmessage.Policy) []rabbitmq.RetryQueue {
 		queues = append(queues, rabbitmq.RetryQueue{Name: "message.email.retry." + label, TTL: delay})
 	}
 	return queues
+}
+
+func QueueNames(policy domainmessage.Policy) []string {
+	queues := retryQueues(policy)
+	names := make([]string, 1, len(queues)+1)
+	names[0] = "message.email"
+	for _, queue := range queues {
+		names = append(names, queue.Name)
+	}
+	return names
 }
 
 type providerAdapter struct{ client *brevo.Client }
@@ -59,14 +59,13 @@ func (p providerAdapter) Send(ctx context.Context, payload domainemail.PayloadV1
 			detail = fmt.Sprintf("provider auth error (HTTP %d)", status)
 		}
 	}
-	return domainmessage.Outcome{Kind: emailservice.Classify(status, timeout, err), Detail: detail}
+	return domainmessage.Outcome{Kind: emailservice.Classify(status, timeout, err), Detail: detail, HTTPStatus: status}
 }
 
-func newPipeline(timeout time.Duration, apiKey, baseURL, rabbitURL string, concurrency int, store delivery.Store) (*delivery.Pipeline, *rabbitmq.RetryPublisher, *rabbitmq.Consumer) {
+func newPipeline(policy domainmessage.Policy, timeout time.Duration, apiKey, baseURL, rabbitURL string, concurrency int, store delivery.Store) (*delivery.Pipeline, *rabbitmq.RetryPublisher, *rabbitmq.Consumer) {
 	client := brevo.NewClientWithBaseURL(baseURL, apiKey, timeout)
 	service := emailservice.NewService(providerAdapter{client: client})
 	retrier := rabbitmq.NewRetryPublisher(rabbitURL)
-	policy := Policy()
 	pipeline := delivery.New(delivery.Config{
 		Channel: "email", Policy: policy, RetryQueuePrefix: "message.email.retry.",
 		StoreRetryBudget: 30 * time.Second, BusyBackoff: 5 * time.Second,

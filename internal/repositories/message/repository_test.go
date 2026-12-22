@@ -99,6 +99,24 @@ func TestMarkSentOnlyFromProcessing(t *testing.T) {
 	}
 }
 
+func TestMarkSentWithoutProviderMessageIDStoresNull(t *testing.T) {
+	db := pgtest.Open(t)
+	repo := NewRepository(db)
+	id := testID(9)
+	insertJob(t, db, id, "email", "processing", 1)
+
+	if err := repo.MarkSent(context.Background(), "email", id, ""); err != nil {
+		t.Fatal(err)
+	}
+	var stored sql.NullString
+	if err := db.Raw(`SELECT provider_message_id FROM messages WHERE id = ?`, id).Scan(&stored).Error; err != nil {
+		t.Fatal(err)
+	}
+	if stored.Valid {
+		t.Fatalf("provider_message_id = %q, want NULL", stored.String)
+	}
+}
+
 func TestMarkFailedSetsFailedAtAndTruncates(t *testing.T) {
 	db := pgtest.Open(t)
 	repo := NewRepository(db)

@@ -16,4 +16,5 @@ type Outcome struct {
 	Kind              OutcomeKind
 	ProviderMessageID string
 	Detail            string
+	HTTPStatus        int
 }

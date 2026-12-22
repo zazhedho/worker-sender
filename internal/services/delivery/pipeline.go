@@ -45,14 +45,26 @@ func New(cfg Config, store Store, retrier Retrier, handler Handler) *Pipeline {
 
 func (p *Pipeline) Process(ctx context.Context, m Message) {
 	envelope, err := domainmessage.ParseEnvelope(m.Body())
-	if err != nil || envelope.Channel != p.cfg.Channel {
+	if err != nil {
+		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; reason=invalid envelope")
+		_ = m.RejectDiscard()
+		return
+	}
+	if envelope.Channel != p.cfg.Channel {
+		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=wrong channel", envelope.JobID)
 		_ = m.RejectDiscard()
 		return
 	}
 
-	retryAttempt, isRetry := m.Attempt()
+	retryAttempt, isRetry, validAttempt := m.Attempt()
+	if !validAttempt {
+		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=invalid attempt header", envelope.JobID)
+		_ = m.RejectDiscard()
+		return
+	}
 	job, claimed, err := p.store.Claim(ctx, p.cfg.Channel, envelope.JobID, retryAttempt, isRetry)
 	if err != nil {
+		logus.Logf(logus.LevelWarn, "claim failed; job_id=%s class=database backoff=%s", envelope.JobID, p.cfg.BusyBackoff)
 		_ = p.cfg.Sleep(ctx, p.cfg.BusyBackoff)
 		_ = m.NackRequeue()
 		return
@@ -60,13 +72,20 @@ func (p *Pipeline) Process(ctx context.Context, m Message) {
 	if !claimed {
 		status, found, err := p.store.Status(ctx, p.cfg.Channel, envelope.JobID)
 		if err != nil {
+			logus.Logf(logus.LevelWarn, "status lookup failed; job_id=%s class=database backoff=%s", envelope.JobID, p.cfg.BusyBackoff)
 			_ = p.cfg.Sleep(ctx, p.cfg.BusyBackoff)
 			_ = m.NackRequeue()
 			return
 		}
 		if found && (status == string(domainmessage.Sent) || status == string(domainmessage.Failed)) {
+			logus.Logf(logus.LevelInfo, "duplicate terminal delivery acked; job_id=%s status=%s", envelope.JobID, status)
 			_ = m.Ack()
 			return
+		}
+		if found {
+			logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=non-terminal status=%s", envelope.JobID, status)
+		} else {
+			logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=not found", envelope.JobID)
 		}
 		_ = m.RejectDiscard()
 		return
@@ -74,11 +93,13 @@ func (p *Pipeline) Process(ctx context.Context, m Message) {
 
 	window, ok := p.cfg.Policy.Window(job.Type)
 	if !ok {
+		logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=unknown message type", job.ID)
 		p.fail(ctx, m, job.ID, "unknown message type")
 		return
 	}
 	deadline := envelope.CreatedAt.Add(window)
 	if p.cfg.Now().After(deadline) {
+		logus.Logf(logus.LevelWarn, "delivery failed; job_id=%s reason=delivery window exceeded", job.ID)
 		p.fail(ctx, m, job.ID, "delivery window exceeded")
 		return
 	}
@@ -86,32 +107,48 @@ func (p *Pipeline) Process(ctx context.Context, m Message) {
 	outcome := p.handler.Handle(ctx, m.Body())
 	switch outcome.Kind {
 	case domainmessage.OutcomeSent:
-		logus.Logf(logus.LevelInfo, "delivery sent; job_id=%s provider_message_id=%s", job.ID, outcome.ProviderMessageID)
+		if outcome.ProviderMessageID == "" {
+			logus.Logf(logus.LevelWarn, "delivery sent without provider message ID; job_id=%s class=missing_provider_message_id", job.ID)
+		} else {
+			logus.Logf(logus.LevelInfo, "delivery sent; job_id=%s provider_message_id=%s", job.ID, outcome.ProviderMessageID)
+		}
 		err := p.write(ctx, func(writeCtx context.Context) error {
 			return p.store.MarkSent(writeCtx, p.cfg.Channel, job.ID, outcome.ProviderMessageID)
 		})
-		p.finishWrite(m, job.ID, err, true)
+		p.finishWrite(m, job.ID, "mark_sent", err, true)
 	case domainmessage.OutcomePermanent:
+		if outcome.HTTPStatus > 0 {
+			logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=provider status=%d", job.ID, outcome.HTTPStatus)
+		} else {
+			logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=permanent", job.ID)
+		}
 		p.fail(ctx, m, job.ID, outcome.Detail)
 	case domainmessage.OutcomeTemporary:
+		if outcome.HTTPStatus == 401 || outcome.HTTPStatus == 403 {
+			logus.Logf(logus.LevelError, "provider auth error; job_id=%s status=%d", job.ID, outcome.HTTPStatus)
+		}
 		delay := p.cfg.Policy.Delay(job.Attempts)
 		if p.cfg.Now().Add(delay).After(deadline) {
+			logus.Logf(logus.LevelWarn, "delivery failed; job_id=%s reason=delivery window exceeded class=temporary", job.ID)
 			p.fail(ctx, m, job.ID, "delivery window exceeded: "+outcome.Detail)
 			return
 		}
 		err := p.write(ctx, func(writeCtx context.Context) error {
 			return p.store.MarkRetrying(writeCtx, p.cfg.Channel, job.ID, outcome.Detail)
 		})
-		if !p.finishWrite(m, job.ID, err, false) {
+		if !p.finishWrite(m, job.ID, "mark_retrying", err, false) {
 			return
 		}
-		if !p.publish(ctx, p.cfg.RetryQueuePrefix+domainmessage.DelayLabel(delay), envelope.JobID, m.Body(), job.Attempts) {
+		delayLabel := domainmessage.DelayLabel(delay)
+		if !p.publish(ctx, p.cfg.RetryQueuePrefix+delayLabel, envelope.JobID, m.Body(), job.Attempts) {
 			// The job is already retrying, so the header-less main delivery must go to the DLQ.
 			_ = m.RejectDiscard()
 			return
 		}
+		logus.Logf(logus.LevelInfo, "retry scheduled; job_id=%s attempt=%d delay=%s", job.ID, job.Attempts, delayLabel)
 		_ = m.Ack()
 	default:
+		logus.Logf(logus.LevelWarn, "delivery requeued; job_id=%s class=unknown outcome", job.ID)
 		_ = m.NackRequeue()
 	}
 }
@@ -120,16 +157,17 @@ func (p *Pipeline) fail(ctx context.Context, m Message, jobID, detail string) {
 	err := p.write(ctx, func(writeCtx context.Context) error {
 		return p.store.MarkFailed(writeCtx, p.cfg.Channel, jobID, detail)
 	})
-	p.finishWrite(m, jobID, err, true)
+	p.finishWrite(m, jobID, "mark_failed", err, true)
 }
 
-func (p *Pipeline) finishWrite(m Message, jobID string, err error, ackOnSuccess bool) bool {
+func (p *Pipeline) finishWrite(m Message, jobID, operation string, err error, ackOnSuccess bool) bool {
 	if errors.Is(err, domainmessage.ErrLostRace) {
-		logus.Logf(logus.LevelWarn, "delivery state race; job_id=%s", jobID)
+		logus.Logf(logus.LevelWarn, "delivery state race; job_id=%s class=lost_race", jobID)
 		_ = m.Ack()
 		return false
 	}
 	if err != nil {
+		logus.Logf(logus.LevelError, "message state update exhausted; job_id=%s operation=%s class=database", jobID, operation)
 		_ = m.NackRequeue()
 		return false
 	}
@@ -163,14 +201,19 @@ func (p *Pipeline) write(ctx context.Context, update func(context.Context) error
 }
 
 func (p *Pipeline) publish(ctx context.Context, queue, messageID string, body []byte, attempt int) bool {
+	// Broker failures have no retry budget; only shutdown stops this loop.
 	for ctx.Err() == nil {
 		if err := p.retrier.Publish(ctx, queue, messageID, body, attempt); err == nil {
 			return true
+		} else {
+			logus.Logf(logus.LevelWarn, "retry publish failed; job_id=%s attempt=%d class=broker backoff=%s", messageID, attempt, p.cfg.BusyBackoff)
 		}
 		if err := p.cfg.Sleep(ctx, p.cfg.BusyBackoff); err != nil {
+			logus.Logf(logus.LevelWarn, "retry publish stopped; job_id=%s attempt=%d class=shutdown", messageID, attempt)
 			return false
 		}
 	}
+	logus.Logf(logus.LevelWarn, "retry publish stopped; job_id=%s attempt=%d class=shutdown", messageID, attempt)
 	return false
 }
 

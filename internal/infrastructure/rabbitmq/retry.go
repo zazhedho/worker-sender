@@ -9,6 +9,7 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/zazhedho/logus"
 )
 
 var (
@@ -138,6 +139,8 @@ func (p *RetryPublisher) run() {
 			if isStopped(p.stop) {
 				return
 			}
+		} else {
+			logus.Logf(logus.LevelWarn, "retry publisher connect failed; class=connection reconnecting=true")
 		}
 		if !waitStop(p.stop, backoff) {
 			return

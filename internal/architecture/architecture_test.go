@@ -222,7 +222,7 @@ func TestConsumerRootAndModuleShape(t *testing.T) {
 		}
 		dir := path.Join("internal/consumer", entry.Name())
 		moduleFiles := fileNames(t, repo, dir)
-		for _, required := range []string{"wire.go", "register.go", "routes_test.go"} {
+		for _, required := range []string{"wire.go", "register.go", "module_test.go"} {
 			if !contains(moduleFiles, required) {
 				t.Errorf("%s requires %s", dir, required)
 			}

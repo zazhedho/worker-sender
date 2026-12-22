@@ -27,6 +27,15 @@ func TestWrongChannelIsRejected(t *testing.T) {
 	}
 }
 
+func TestInvalidAttemptHeaderIsRejected(t *testing.T) {
+	store, retrier, handler, msg := testParts(testEnvelope(t, "email", "otp", time.Now()), 0, true)
+	msg.invalidAttempt = true
+	newTestPipeline(store, retrier, handler, newTestClock()).Process(context.Background(), msg)
+	if msg.rejected != 1 || msg.acked != 0 || store.claimCalls != 0 || handler.calls != 0 {
+		t.Fatalf("rejected=%d acked=%d claims=%d handler=%d", msg.rejected, msg.acked, store.claimCalls, handler.calls)
+	}
+}
+
 func TestDuplicateOfSentIsAcked(t *testing.T) {
 	for _, status := range []string{"sent", "failed"} {
 		t.Run(status, func(t *testing.T) {
@@ -241,11 +250,14 @@ type testMessage struct {
 	body                      []byte
 	attempt                   int
 	hasAttempt                bool
+	invalidAttempt            bool
 	acked, requeued, rejected int
 }
 
-func (m *testMessage) Body() []byte         { return m.body }
-func (m *testMessage) Attempt() (int, bool) { return m.attempt, m.hasAttempt }
+func (m *testMessage) Body() []byte { return m.body }
+func (m *testMessage) Attempt() (int, bool, bool) {
+	return m.attempt, m.hasAttempt, !m.invalidAttempt
+}
 func (m *testMessage) Ack() error           { m.acked++; return nil }
 func (m *testMessage) NackRequeue() error   { m.requeued++; return nil }
 func (m *testMessage) RejectDiscard() error { m.rejected++; return nil }

@@ -18,13 +18,16 @@ func TestValidateRejectsShortShutdownTimeout(t *testing.T) {
 }
 
 func TestDefaults(t *testing.T) {
-	for _, key := range []string{"BREVO_BASE_URL", "BREVO_TIMEOUT", "WORKER_CONCURRENCY", "SHUTDOWN_TIMEOUT", "HEALTH_ADDR"} {
+	for _, key := range []string{"APP_ENV", "BREVO_BASE_URL", "BREVO_TIMEOUT", "WORKER_CONCURRENCY", "SHUTDOWN_TIMEOUT", "HEALTH_ADDR"} {
 		t.Setenv(key, "")
 	}
 	cfg := FromEnv()
-	if cfg.Brevo.BaseURL != "https://api.brevo.com" || cfg.Brevo.Timeout != 15*time.Second ||
+	if cfg.App.Env != "" || cfg.Brevo.BaseURL != "https://api.brevo.com" || cfg.Brevo.Timeout != 15*time.Second ||
 		cfg.Worker.Concurrency != 4 || cfg.Worker.ShutdownTimeout != 60*time.Second || cfg.Health.Addr != "0.0.0.0:8080" {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "APP_ENV is required") {
+		t.Fatalf("Validate = %v, want APP_ENV required", err)
 	}
 }
 

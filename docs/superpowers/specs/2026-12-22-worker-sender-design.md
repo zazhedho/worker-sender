@@ -98,20 +98,25 @@ Urutan penting:
   `mandatory=true`, dan pesan yang dikembalikan broker (unroutable) dianggap gagal publish, sama
   seperti publisher `service-sender`. Header `x-sender-attempt` berisi nilai `attempts` saat retry
   dijadwalkan.
+- Publish retry terus mencoba dengan jeda `BusyBackoff` sampai sukses atau shutdown; tidak ada budget
+  retry saat broker down. Gangguan broker dapat meninggalkan salinan DLQ yang sudah usang; cek status
+  `messages` sebelum tindakan operator.
 - **Claim memeriksa `attempts`** (lebih ketat dari kontrak, tetap kompatibel): pesan tanpa header
   `x-sender-attempt` hanya boleh meng-claim `queued`/`published` dengan `attempts = 0`; pesan retry
   hanya boleh meng-claim `retrying` dengan `attempts = x-sender-attempt`. Duplikat pesan asli yang
   datang saat job sedang `retrying` gagal claim dan masuk DLQ, sehingga tidak ada dua rantai retry
   paralel. Kontrak `worker-db.md` di `service-sender` diperbarui untuk mencatat ini.
+- Header `x-sender-attempt` yang ada tetapi bukan integer non-negatif yang valid masuk DLQ; header
+  yang tidak ada tetap diperlakukan sebagai pesan awal.
 - Kalau update DB setelah kirim gagal, lihat "Kegagalan infrastruktur".
 
 ### Klasifikasi hasil kirim (modul email)
 
 | Hasil Brevo | Kelas |
 |---|---|
-| 2xx dengan `messageId` | diterima |
+| 2xx | diterima; `provider_message_id` disimpan `NULL` bila `messageId` hilang atau tidak dapat dibaca, dengan log peringatan |
 | 429, 5xx, timeout, error jaringan | sementara |
-| 401, 403 (API key salah/dicabut) | sementara, dicatat `last_error = "provider auth error"`; log level error. Alasannya: salah konfigurasi tidak boleh membakar semua job menjadi `failed` dalam hitungan detik; batas waktu tetap berlaku |
+| 401, 403 (API key salah/dicabut) | sementara, dicatat `last_error = "provider auth error (HTTP <code>)"`; log level error dengan status HTTP. Alasannya: salah konfigurasi tidak boleh membakar semua job menjadi `failed` dalam hitungan detik; batas waktu tetap berlaku |
 | 400, 402, 404, 413, 422 dan 4xx lain | permanen |
 | payload tidak lolos validasi skema v1 | permanen (job `failed`, `last_error = "invalid payload"`) |
 
@@ -159,10 +164,10 @@ konstanta runtime, supaya worker lain bisa punya kebijakan sendiri.
   argumennya (pemilik: `service-sender`). Kalau belum ada, worker menunggu dan mencoba lagi; `/readyz`
   gagal selama itu.
 - Catatan `delivery-limit` quorum queue (default 20 di RabbitMQ 4.x): hanya `basic.reject`, putus
-  koneksi, dan channel ditutup yang menambah hitungan; `basic.nack` dengan requeue **tidak**. Karena
-  itu setiap jalur requeue di worker diberi jeda dan consumer dijeda saat DB/RabbitMQ bermasalah,
-  supaya tidak ada loop panas. Pesan retry adalah pesan baru (hitungan mulai 0); rantai retry dibatasi
-  oleh batas waktu, bukan `delivery-limit`.
+  koneksi, dan channel ditutup yang menambah hitungan; `basic.nack` dengan requeue **tidak**. Setiap
+  jalur requeue diberi jeda supaya tidak ada loop panas. Saat DB gagal, handler yang gagal tidur lalu
+  requeue; tidak ada pause consumer global. Pesan retry adalah pesan baru (hitungan mulai 0); rantai
+  retry dibatasi oleh batas waktu, bukan `delivery-limit`.
 - TTL antrian retry tidak bisa diubah tanpa nama antrian baru. Mengubah jadwal = menambah antrian
   dengan nama jeda baru.
 - **Perubahan kecil di `service-sender` (sebelum deploy pertamanya):** antrian `message.email`
@@ -183,14 +188,15 @@ konstanta runtime, supaya worker lain bisa punya kebijakan sendiri.
 - `WORKER_CONCURRENCY` (default 4) goroutine memproses pesan; `prefetch = concurrency`.
 - Scale horizontal: tambah instance; claim di DB dan `job_id` sebagai kunci idempoten membuat
   instance aman berjalan paralel.
-- Satu koneksi AMQP per proses; channel terpisah untuk consume dan untuk publish retry (dengan
-  confirm mode). Reconnect dengan backoff; topologi retry dideklarasikan ulang setiap reconnect.
+- Dua koneksi AMQP per proses: consumer dan retry publisher. Flow control publisher tidak boleh
+  menahan proses consume. Keduanya reconnect dengan backoff; topologi retry dideklarasikan ulang
+  setiap reconnect.
 
 ### Kegagalan infrastruktur
 
-- **DB tidak tersedia saat claim:** consumer dijeda (berhenti mengambil pesan baru), pesan yang sedang
-  dipegang di-`Nack(requeue=true)` setelah jeda singkat, dan consumer dilanjutkan setelah DB ping
-  berhasil. `/readyz` gagal selama itu.
+- **DB tidak tersedia:** setiap handler yang gagal pada claim atau status tidur selama `BusyBackoff`
+  (5 dtk), lalu `Nack(requeue=true)`. Consumer tidak dijeda secara global. Readiness gagal saat ping
+  DB gagal.
 - **DB gagal saat update setelah kirim diterima Brevo:** update `sent` dicoba ulang dengan backoff
   sampai 30 dtk total. Sebelum mencoba, worker selalu menulis log info `job_id` + `provider_message_id`
   (tanpa alamat atau isi), supaya operator bisa melengkapi baris secara manual. Kalau tetap gagal,
@@ -252,7 +258,7 @@ claim, batas waktu, retry, update status, ack/nack. Modul hanya tahu payload dan
 
 ### Konfigurasi (env)
 
-`APP_ENV`, `DATABASE_URL` atau `DB_HOST/DB_PORT/DB_USERNAME/DB_PASS/DB_NAME/DB_SSLMODE`,
+`APP_ENV` (wajib, tanpa default), `DATABASE_URL` atau `DB_HOST/DB_PORT/DB_USERNAME/DB_PASS/DB_NAME/DB_SSLMODE`,
 `RABBITMQ_URL`, `BREVO_API_KEY`, `BREVO_TIMEOUT` (default 15 dtk), `WORKER_CONCURRENCY`,
 `SHUTDOWN_TIMEOUT`, `HEALTH_ADDR` (default `0.0.0.0:8080` di container, port tidak dipublish ke
 host). Validasi saat start sama gayanya dengan `service-sender` (secret tidak dicetak).

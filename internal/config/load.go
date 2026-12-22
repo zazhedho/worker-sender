@@ -10,7 +10,7 @@ func FromEnv() Config {
 	return Config{
 		App: App{
 			Name:     gokit.GetEnv("APP_NAME", "worker-sender"),
-			Env:      gokit.GetEnv("APP_ENV", "development"),
+			Env:      gokit.GetEnv("APP_ENV", ""),
 			Timezone: gokit.GetEnv("APP_TIMEZONE", "Asia/Jakarta"),
 		},
 		Database: Database{

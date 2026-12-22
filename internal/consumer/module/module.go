@@ -20,6 +20,7 @@ type Deps struct {
 
 type Entry struct {
 	Name     string
+	Queues   []string
 	Register func(Deps) error
 }
 

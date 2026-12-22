@@ -8,7 +8,7 @@ import (
 
 type Message interface {
 	Body() []byte
-	Attempt() (int, bool)
+	Attempt() (attempt int, isRetry, valid bool)
 	Ack() error
 	NackRequeue() error
 	RejectDiscard() error

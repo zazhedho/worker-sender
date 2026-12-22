@@ -4,7 +4,7 @@
 
 ## Configuration
 
-Copy `.env.example` to `.env` for a local Compose deployment, then set the database, RabbitMQ, and Brevo credentials. The production database host is `10.20.1.146`; use `DB_SSLMODE=require`. RabbitMQ is reached through `host.docker.internal:5672` from the container.
+Copy `.env.example` to `.env` for a local Compose deployment, then set the database, RabbitMQ, and Brevo credentials. `APP_ENV` is required and has no default. The production database host is `10.20.1.146`; use `DB_SSLMODE=require`. RabbitMQ is reached through `host.docker.internal:5672` from the container.
 
 `DATABASE_URL` can replace the `DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASS`, `DB_NAME`, and `DB_SSLMODE` fields. The remaining settings are `APP_NAME`, `APP_ENV`, `APP_TIMEZONE`, `DB_MAX_OPEN_CONNS`, `DB_MAX_IDLE_CONNS`, `RABBITMQ_URL`, `BREVO_API_KEY`, `BREVO_BASE_URL`, `BREVO_TIMEOUT`, `WORKER_CONCURRENCY`, `SHUTDOWN_TIMEOUT`, and `HEALTH_ADDR`.
 
@@ -40,7 +40,7 @@ Install `compose.yml` and a configured `.env` in `/opt/apps/worker-sender` on th
 
 ## Operations
 
-An entry in `message.email.dlq` can be a duplicate or a stale delivery. Check `messages.status` first: `sent` and `failed` are terminal; other statuses need operator review.
+An entry in `message.email.dlq` can be a duplicate or a stale delivery. A RabbitMQ blip can leave a stale DLQ copy while a retry succeeds. Check `messages.status` first: `sent` and `failed` are terminal; other statuses need operator review.
 
 If a job remains `processing` after a worker crash, search worker logs by `job_id`. After Brevo accepts a send, the log includes `provider_message_id`; use it to confirm whether the provider accepted the email before deciding how to handle the row.
 

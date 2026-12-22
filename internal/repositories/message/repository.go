@@ -63,10 +63,14 @@ func (r *Repository) Status(ctx context.Context, channel, jobID string) (string,
 }
 
 func (r *Repository) MarkSent(ctx context.Context, channel, jobID, providerMessageID string) error {
+	var providerID any
+	if providerMessageID != "" {
+		providerID = providerMessageID
+	}
 	return r.mark(ctx, `UPDATE messages
 		SET status = 'sent', provider_message_id = ?, sent_at = now(), last_error = NULL, updated_at = now()
 		WHERE id = ? AND channel = ? AND status = 'processing'
-		RETURNING id`, providerMessageID, jobID, channel)
+		RETURNING id`, providerID, jobID, channel)
 }
 
 func (r *Repository) MarkRetrying(ctx context.Context, channel, jobID, lastError string) error {

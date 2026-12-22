@@ -19,6 +19,7 @@ import (
 
 	"worker-sender/internal/config"
 	consumeremail "worker-sender/internal/consumer/email"
+	"worker-sender/internal/consumer/module"
 	"worker-sender/internal/testutil/amqptest"
 	"worker-sender/internal/testutil/pgtest"
 )
@@ -39,6 +40,26 @@ func TestE2ESent(t *testing.T) {
 		t.Fatalf("row=%+v Brevo calls=%d", row, calls.Load())
 	}
 	stopE2E(t, app)
+}
+
+func TestE2ESentWithoutMessageIDStoresNull(t *testing.T) {
+	for i, response := range []string{`{}`, `{"messageId":42}`} {
+		t.Run(fmt.Sprintf("response-%d", i), func(t *testing.T) {
+			server := brevoServer(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, response)
+			})
+			app, db, rawRabbit := setupE2E(t, server)
+			id := e2eID(10 + i)
+			insertE2EJob(t, db, id, "queued", 0)
+			publishE2E(t, rawRabbit, payloadFor(id, time.Now().UTC()))
+			row := waitE2EStatus(t, db, id, "sent")
+			if row.ProviderMessageID.Valid {
+				t.Fatalf("provider_message_id = %q, want NULL", row.ProviderMessageID.String)
+			}
+			stopE2E(t, app)
+		})
+	}
 }
 
 func TestE2ERetryThenSent(t *testing.T) {
@@ -157,10 +178,6 @@ func setupE2E(t *testing.T, server *httptest.Server) (*e2eApp, *gorm.DB, string)
 	if os.Getenv("WORKER_SENDER_TEST_DATABASE_URL") == "" || os.Getenv("WORKER_SENDER_TEST_RABBITMQ_URL") == "" {
 		t.Skip("worker-sender database and RabbitMQ test URLs are required")
 	}
-	originalPolicy := consumeremail.Policy
-	consumeremail.Policy = consumeremail.PolicyWithDelays(time.Second)
-	t.Cleanup(func() { consumeremail.Policy = originalPolicy })
-
 	rawRabbit := amqptest.URL(t)
 	amqptest.Declare(t, "message.email", "message.email.v1")
 	amqptest.Purge(t, "message.email", "message.email.dlq")
@@ -177,7 +194,9 @@ func setupE2E(t *testing.T, server *httptest.Server) (*e2eApp, *gorm.DB, string)
 		Worker:   config.Worker{Concurrency: 1, ShutdownTimeout: 60 * time.Second},
 		Health:   config.Health{Addr: "127.0.0.1:0"},
 	}
-	a, err := newApp(cfg, db, sqlDB)
+	a, err := newAppWithModules(cfg, db, sqlDB, []module.Entry{{
+		Name: "email", Queues: []string{"message.email", "message.email.retry.1s"}, Register: consumeremail.RegisterWithRetryDelays(time.Second),
+	}})
 	if err != nil {
 		t.Fatal(err)
 	}

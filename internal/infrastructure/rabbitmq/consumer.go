@@ -8,6 +8,7 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/zazhedho/logus"
 )
 
 type RetryQueue struct {
@@ -85,6 +86,7 @@ func (c *Consumer) run(ctx, handlerCtx context.Context, handle func(context.Cont
 		conn, channel, deliveries, tag, connClosed, channelClosed, err := c.connect()
 		if err == nil {
 			c.setState(conn, channel, true)
+			logus.Logf(logus.LevelInfo, "consumer started; queue=%s concurrency=%d", c.spec.Queue, c.spec.Concurrency)
 			stopping := c.consume(ctx, handlerCtx, conn, channel, deliveries, tag, connClosed, channelClosed, handle)
 			c.setState(conn, nil, false)
 			_ = channel.Close()
@@ -105,30 +107,36 @@ func (c *Consumer) run(ctx, handlerCtx context.Context, handle func(context.Cont
 
 func (c *Consumer) connect() (*amqp.Connection, *amqp.Channel, <-chan amqp.Delivery, string, <-chan *amqp.Error, <-chan *amqp.Error, error) {
 	if c.spec.Queue == "" || c.spec.MainRoutingKey == "" || c.spec.Prefetch < 1 || c.spec.Concurrency < 1 {
+		logus.Logf(logus.LevelError, "consumer connect failed; queue=%s class=configuration", c.spec.Queue)
 		return nil, nil, nil, "", nil, nil, errors.New("invalid consumer spec")
 	}
 	conn, err := amqp.Dial(c.url)
 	if err != nil {
+		logus.Logf(logus.LevelError, "consumer connect failed; queue=%s class=connection reconnecting=true", c.spec.Queue)
 		return nil, nil, nil, "", nil, nil, err
 	}
 	connClosed := conn.NotifyClose(make(chan *amqp.Error, 1))
 	channel, err := conn.Channel()
 	if err != nil {
+		logus.Logf(logus.LevelError, "consumer channel open failed; queue=%s class=channel reconnecting=true", c.spec.Queue)
 		_ = conn.Close()
 		return nil, nil, nil, "", nil, nil, err
 	}
 	channelClosed := channel.NotifyClose(make(chan *amqp.Error, 1))
 	if _, err := channel.QueueDeclarePassive(c.spec.Queue, true, false, false, false, nil); err != nil {
+		logus.Logf(logus.LevelError, "main queue missing or unavailable; queue=%s owner=service-sender class=topology reconnecting=true", c.spec.Queue)
 		_ = channel.Close()
 		_ = conn.Close()
 		return nil, nil, nil, "", nil, nil, fmt.Errorf("declare main queue passively: %w", err)
 	}
 	if err := declareRetryTopology(channel, c.spec); err != nil {
+		logus.Logf(logus.LevelError, "retry topology declare failed; queue=%s class=topology reconnecting=true", c.spec.Queue)
 		_ = channel.Close()
 		_ = conn.Close()
 		return nil, nil, nil, "", nil, nil, err
 	}
 	if err := channel.Qos(c.spec.Prefetch, 0, false); err != nil {
+		logus.Logf(logus.LevelError, "consumer prefetch setup failed; queue=%s class=channel reconnecting=true", c.spec.Queue)
 		_ = channel.Close()
 		_ = conn.Close()
 		return nil, nil, nil, "", nil, nil, fmt.Errorf("set consumer prefetch: %w", err)
@@ -136,6 +144,7 @@ func (c *Consumer) connect() (*amqp.Connection, *amqp.Channel, <-chan amqp.Deliv
 	tag := fmt.Sprintf("worker-sender-%d", time.Now().UnixNano())
 	deliveries, err := channel.Consume(c.spec.Queue, tag, false, false, false, false, nil)
 	if err != nil {
+		logus.Logf(logus.LevelError, "consumer setup failed; queue=%s class=consume reconnecting=true", c.spec.Queue)
 		_ = channel.Close()
 		_ = conn.Close()
 		return nil, nil, nil, "", nil, nil, fmt.Errorf("consume queue: %w", err)
@@ -189,15 +198,24 @@ func (c *Consumer) consume(ctx, handlerCtx context.Context, conn *amqp.Connectio
 		case <-ctx.Done():
 			return stop(true)
 		case _, ok := <-connClosed:
+			if ctx.Err() == nil {
+				logus.Logf(logus.LevelWarn, "consumer connection closed; queue=%s class=connection reconnecting=true", c.spec.Queue)
+			}
 			if !ok || ctx.Err() == nil {
 				return stop(false)
 			}
 		case _, ok := <-channelClosed:
+			if ctx.Err() == nil {
+				logus.Logf(logus.LevelWarn, "consumer channel closed; queue=%s class=channel reconnecting=true", c.spec.Queue)
+			}
 			if !ok || ctx.Err() == nil {
 				return stop(false)
 			}
 		case delivery, ok := <-deliveries:
 			if !ok {
+				if ctx.Err() == nil {
+					logus.Logf(logus.LevelWarn, "consumer delivery stream closed; queue=%s class=channel reconnecting=true", c.spec.Queue)
+				}
 				return stop(false)
 			}
 			select {
