@@ -1,0 +1,62 @@
+version: "2"
+
+run:
+  timeout: 5m
+  tests: true
+  modules-download-mode: readonly
+  relative-path-mode: gomod
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+linters:
+  default: none
+  enable:
+    - bodyclose
+    - dupl
+    - errorlint
+    - errcheck
+    - gosec
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - prealloc
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    revive:
+      rules:
+        - name: var-naming
+        - name: exported
+    dupl:
+      threshold: 80
+    misspell:
+      locale: US
+  exclusions:
+    rules:
+      - linters:
+          - revive
+        text: "should have comment"
+      - linters:
+          - misspell
+        text: "`thn` is a misspelling of `then`"
+      - path: _test\.go
+        linters:
+          - noctx
+          - dupl
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - worker-sender
