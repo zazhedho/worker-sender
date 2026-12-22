@@ -19,8 +19,6 @@ import (
 
 	"worker-sender/internal/config"
 	consumeremail "worker-sender/internal/consumer/email"
-	"worker-sender/internal/domain/email"
-	domainmessage "worker-sender/internal/domain/message"
 	"worker-sender/internal/testutil/amqptest"
 	"worker-sender/internal/testutil/pgtest"
 )
@@ -160,11 +158,7 @@ func setupE2E(t *testing.T, server *httptest.Server) (*e2eApp, *gorm.DB, string)
 		t.Skip("worker-sender database and RabbitMQ test URLs are required")
 	}
 	originalPolicy := consumeremail.Policy
-	consumeremail.Policy = func() domainmessage.Policy {
-		policy := originalPolicy()
-		policy.Delays = []time.Duration{time.Second}
-		return policy
-	}
+	consumeremail.Policy = consumeremail.PolicyWithDelays(time.Second)
 	t.Cleanup(func() { consumeremail.Policy = originalPolicy })
 
 	rawRabbit := amqptest.URL(t)
@@ -336,11 +330,11 @@ func queueDepth(t *testing.T, rawRabbit, queue string) int {
 }
 
 func payloadFor(id string, createdAt time.Time) []byte {
-	payload := email.PayloadV1{
-		SchemaVersion: 1, JobID: id, Channel: "email", Type: "otp",
-		From: email.Address{Email: "sender@example.com", Name: "Sender"}, To: "person@example.com",
-		Subject: "Code", TextBody: "Code: 123456", HTMLBody: "<p>Code</p>",
-		Attachments: []email.Attachment{}, AppName: "Example", CreatedAt: createdAt,
+	payload := map[string]any{
+		"schema_version": 1, "job_id": id, "channel": "email", "type": "otp",
+		"from": map[string]string{"email": "sender@example.com", "name": "Sender"}, "to": "person@example.com",
+		"reply_to": nil, "subject": "Code", "text_body": "Code: 123456", "html_body": "<p>Code</p>",
+		"attachments": []any{}, "app_name": "Example", "created_at": createdAt,
 	}
 	body, _ := json.Marshal(payload)
 	return body

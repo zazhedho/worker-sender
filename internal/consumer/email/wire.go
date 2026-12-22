@@ -16,6 +16,14 @@ import (
 
 var Policy = domainemail.Policy
 
+func PolicyWithDelays(delays ...time.Duration) func() domainmessage.Policy {
+	return func() domainmessage.Policy {
+		policy := domainemail.Policy()
+		policy.Delays = append([]time.Duration(nil), delays...)
+		return policy
+	}
+}
+
 func retryQueues(policy domainmessage.Policy) []rabbitmq.RetryQueue {
 	queues := make([]rabbitmq.RetryQueue, 0, len(policy.Delays))
 	for _, delay := range policy.Delays {
