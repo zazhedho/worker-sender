@@ -1,0 +1,17 @@
+services:
+  worker_sender:
+    image: ghcr.io/zazhedho/worker-sender:latest
+    container_name: worker-sender
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      APP_ENV: production
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    stop_grace_period: 75s
+    cpus: "0.50"
+    mem_limit: 256m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
