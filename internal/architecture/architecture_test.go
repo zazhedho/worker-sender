@@ -220,18 +220,6 @@ func violatesLayerImport(dir, internal string) bool {
 		"internal/config":       {"internal/domain", "internal/services", "internal/handlers", "internal/repositories", "internal/infrastructure", "internal/consumer", "internal/app"},
 		"internal/app":          {"internal/domain", "internal/services", "internal/repositories", "internal/handlers"},
 	}
-	if underTree(dir, "internal/domain") && !strings.HasPrefix(internal, "internal/domain") {
-		return true
-	}
-	if underTree(dir, "internal/infrastructure") && (strings.HasPrefix(internal, "internal/domain") || strings.HasPrefix(internal, "internal/services") || strings.HasPrefix(internal, "internal/handlers") || strings.HasPrefix(internal, "internal/repositories") || strings.HasPrefix(internal, "internal/consumer") || strings.HasPrefix(internal, "internal/app")) {
-		return true
-	}
-	if underTree(dir, "internal/consumer/module") && (strings.HasPrefix(internal, "internal/domain") || strings.HasPrefix(internal, "internal/services") || strings.HasPrefix(internal, "internal/repositories") || strings.HasPrefix(internal, "internal/handlers") || strings.HasPrefix(internal, "internal/infrastructure") || strings.HasPrefix(internal, "internal/app")) {
-		return true
-	}
-	if underTree(dir, "internal/consumer") && strings.HasPrefix(internal, "internal/app") {
-		return true
-	}
 	for tree, prefixes := range forbidden {
 		if underTree(dir, tree) {
 			for _, prefix := range prefixes {
