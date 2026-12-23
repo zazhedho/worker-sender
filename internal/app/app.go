@@ -94,7 +94,7 @@ func (a *App) run(ctx context.Context) error {
 	case <-ctx.Done():
 	}
 	a.lifecycle.Drain()
-	closeCtx, cancel := context.WithTimeout(context.Background(), a.cfg.Worker.ShutdownTimeout)
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.cfg.Worker.ShutdownTimeout)
 	defer cancel()
 	closeErr := a.lifecycle.Close(closeCtx)
 	if closeErr != nil {

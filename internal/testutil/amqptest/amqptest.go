@@ -7,6 +7,8 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 )
 
+const deadLetterExchange = "messages.dlx"
+
 func URL(t *testing.T) string {
 	t.Helper()
 	value := os.Getenv("WORKER_SENDER_TEST_RABBITMQ_URL")
@@ -20,13 +22,13 @@ func Declare(t *testing.T, queue, routingKey string) {
 	t.Helper()
 	conn, channel := open(t)
 	defer closeChannel(channel, conn)
-	for _, exchange := range []string{"messages", "messages.dlx"} {
+	for _, exchange := range []string{"messages", deadLetterExchange} {
 		if err := channel.ExchangeDeclare(exchange, "direct", true, false, false, false, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	args := amqp.Table{
-		"x-queue-type": "quorum", "x-dead-letter-exchange": "messages.dlx",
+		"x-queue-type": "quorum", "x-dead-letter-exchange": deadLetterExchange,
 		"x-dead-letter-strategy": "at-least-once", "x-overflow": "reject-publish",
 	}
 	if _, err := channel.QueueDeclare(queue, true, false, false, false, args); err != nil {
@@ -39,7 +41,7 @@ func Declare(t *testing.T, queue, routingKey string) {
 	if _, err := channel.QueueDeclare(dlq, true, false, false, false, amqp.Table{"x-queue-type": "quorum"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := channel.QueueBind(dlq, routingKey, "messages.dlx", false, nil); err != nil {
+	if err := channel.QueueBind(dlq, routingKey, deadLetterExchange, false, nil); err != nil {
 		t.Fatal(err)
 	}
 }

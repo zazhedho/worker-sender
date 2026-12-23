@@ -44,113 +44,155 @@ func New(cfg Config, store Store, retrier Retrier, handler Handler) *Pipeline {
 }
 
 func (p *Pipeline) Process(ctx context.Context, m Message) {
+	envelope, valid := p.parseEnvelope(m)
+	if !valid {
+		return
+	}
+	job, claimed := p.claim(ctx, m, envelope)
+	if !claimed {
+		return
+	}
+	deadline, withinWindow := p.deliveryDeadline(ctx, m, envelope, job)
+	if !withinWindow {
+		return
+	}
+	p.processOutcome(ctx, m, envelope, job, deadline, p.handler.Handle(ctx, m.Body()))
+}
+
+func (p *Pipeline) parseEnvelope(m Message) (domainmessage.Envelope, bool) {
 	envelope, err := domainmessage.ParseEnvelope(m.Body())
 	if err != nil {
 		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; reason=invalid envelope")
 		_ = m.RejectDiscard()
-		return
+		return domainmessage.Envelope{}, false
 	}
 	if envelope.Channel != p.cfg.Channel {
 		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=wrong channel", envelope.JobID)
 		_ = m.RejectDiscard()
-		return
+		return domainmessage.Envelope{}, false
 	}
+	return envelope, true
+}
 
+func (p *Pipeline) claim(ctx context.Context, m Message, envelope domainmessage.Envelope) (domainmessage.Job, bool) {
 	retryAttempt, isRetry, validAttempt := m.Attempt()
 	if !validAttempt {
 		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=invalid attempt header", envelope.JobID)
 		_ = m.RejectDiscard()
-		return
+		return domainmessage.Job{}, false
 	}
 	job, claimed, err := p.store.Claim(ctx, p.cfg.Channel, envelope.JobID, retryAttempt, isRetry)
 	if err != nil {
-		logus.Logf(logus.LevelWarn, "claim failed; job_id=%s class=database backoff=%s", envelope.JobID, p.cfg.BusyBackoff)
-		_ = p.cfg.Sleep(ctx, p.cfg.BusyBackoff)
-		_ = m.NackRequeue()
-		return
+		p.backoffAndRequeue(ctx, m, "claim failed", envelope.JobID)
+		return domainmessage.Job{}, false
 	}
 	if !claimed {
-		status, found, err := p.store.Status(ctx, p.cfg.Channel, envelope.JobID)
-		if err != nil {
-			logus.Logf(logus.LevelWarn, "status lookup failed; job_id=%s class=database backoff=%s", envelope.JobID, p.cfg.BusyBackoff)
-			_ = p.cfg.Sleep(ctx, p.cfg.BusyBackoff)
-			_ = m.NackRequeue()
-			return
-		}
-		if found && (status == string(domainmessage.Sent) || status == string(domainmessage.Failed)) {
-			logus.Logf(logus.LevelInfo, "duplicate terminal delivery acked; job_id=%s status=%s", envelope.JobID, status)
-			_ = m.Ack()
-			return
-		}
-		if found {
-			logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=non-terminal status=%s", envelope.JobID, status)
-		} else {
-			logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=not found", envelope.JobID)
-		}
-		_ = m.RejectDiscard()
+		p.handleUnclaimed(ctx, m, envelope.JobID)
+		return domainmessage.Job{}, false
+	}
+	return job, true
+}
+
+func (p *Pipeline) handleUnclaimed(ctx context.Context, m Message, jobID string) {
+	status, found, err := p.store.Status(ctx, p.cfg.Channel, jobID)
+	if err != nil {
+		p.backoffAndRequeue(ctx, m, "status lookup failed", jobID)
 		return
 	}
+	if found && (status == string(domainmessage.Sent) || status == string(domainmessage.Failed)) {
+		logus.Logf(logus.LevelInfo, "duplicate terminal delivery acked; job_id=%s status=%s", jobID, status)
+		_ = m.Ack()
+		return
+	}
+	if found {
+		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=non-terminal status=%s", jobID, status)
+	} else {
+		logus.Logf(logus.LevelWarn, "delivery rejected to DLQ; job_id=%s reason=not found", jobID)
+	}
+	_ = m.RejectDiscard()
+}
 
+func (p *Pipeline) backoffAndRequeue(ctx context.Context, m Message, operation, jobID string) {
+	logus.Logf(logus.LevelWarn, "%s; job_id=%s class=database backoff=%s", operation, jobID, p.cfg.BusyBackoff)
+	_ = p.cfg.Sleep(ctx, p.cfg.BusyBackoff)
+	_ = m.NackRequeue()
+}
+
+func (p *Pipeline) deliveryDeadline(ctx context.Context, m Message, envelope domainmessage.Envelope, job domainmessage.Job) (time.Time, bool) {
 	window, ok := p.cfg.Policy.Window(job.Type)
 	if !ok {
 		logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=unknown message type", job.ID)
 		p.fail(ctx, m, job.ID, "unknown message type")
-		return
+		return time.Time{}, false
 	}
 	deadline := envelope.CreatedAt.Add(window)
 	if p.cfg.Now().After(deadline) {
 		logus.Logf(logus.LevelWarn, "delivery failed; job_id=%s reason=delivery window exceeded", job.ID)
 		p.fail(ctx, m, job.ID, "delivery window exceeded")
-		return
+		return time.Time{}, false
 	}
+	return deadline, true
+}
 
-	outcome := p.handler.Handle(ctx, m.Body())
+func (p *Pipeline) processOutcome(ctx context.Context, m Message, envelope domainmessage.Envelope, job domainmessage.Job, deadline time.Time, outcome domainmessage.Outcome) {
 	switch outcome.Kind {
 	case domainmessage.OutcomeSent:
-		if outcome.ProviderMessageID == "" {
-			logus.Logf(logus.LevelWarn, "delivery sent without provider message ID; job_id=%s class=missing_provider_message_id", job.ID)
-		} else {
-			logus.Logf(logus.LevelInfo, "delivery sent; job_id=%s provider_message_id=%s", job.ID, outcome.ProviderMessageID)
-		}
-		err := p.write(ctx, func(writeCtx context.Context) error {
-			return p.store.MarkSent(writeCtx, p.cfg.Channel, job.ID, outcome.ProviderMessageID)
-		})
-		p.finishWrite(m, job.ID, "mark_sent", err, true)
+		p.handleSent(ctx, m, job, outcome)
 	case domainmessage.OutcomePermanent:
-		if outcome.HTTPStatus > 0 {
-			logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=provider status=%d", job.ID, outcome.HTTPStatus)
-		} else {
-			logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=permanent", job.ID)
-		}
-		p.fail(ctx, m, job.ID, outcome.Detail)
+		p.handlePermanent(ctx, m, job, outcome)
 	case domainmessage.OutcomeTemporary:
-		if outcome.HTTPStatus == 401 || outcome.HTTPStatus == 403 {
-			logus.Logf(logus.LevelError, "provider auth error; job_id=%s status=%d", job.ID, outcome.HTTPStatus)
-		}
-		delay := p.cfg.Policy.Delay(job.Attempts)
-		if p.cfg.Now().Add(delay).After(deadline) {
-			logus.Logf(logus.LevelWarn, "delivery failed; job_id=%s reason=delivery window exceeded class=temporary", job.ID)
-			p.fail(ctx, m, job.ID, "delivery window exceeded: "+outcome.Detail)
-			return
-		}
-		err := p.write(ctx, func(writeCtx context.Context) error {
-			return p.store.MarkRetrying(writeCtx, p.cfg.Channel, job.ID, outcome.Detail)
-		})
-		if !p.finishWrite(m, job.ID, "mark_retrying", err, false) {
-			return
-		}
-		delayLabel := domainmessage.DelayLabel(delay)
-		if !p.publish(ctx, p.cfg.RetryQueuePrefix+delayLabel, envelope.JobID, m.Body(), job.Attempts) {
-			// The job is already retrying, so the header-less main delivery must go to the DLQ.
-			_ = m.RejectDiscard()
-			return
-		}
-		logus.Logf(logus.LevelInfo, "retry scheduled; job_id=%s attempt=%d delay=%s", job.ID, job.Attempts, delayLabel)
-		_ = m.Ack()
+		p.handleTemporary(ctx, m, envelope, job, deadline, outcome)
 	default:
 		logus.Logf(logus.LevelWarn, "delivery requeued; job_id=%s class=unknown outcome", job.ID)
 		_ = m.NackRequeue()
 	}
+}
+
+func (p *Pipeline) handleSent(ctx context.Context, m Message, job domainmessage.Job, outcome domainmessage.Outcome) {
+	if outcome.ProviderMessageID == "" {
+		logus.Logf(logus.LevelWarn, "delivery sent without provider message ID; job_id=%s class=missing_provider_message_id", job.ID)
+	} else {
+		logus.Logf(logus.LevelInfo, "delivery sent; job_id=%s provider_message_id=%s", job.ID, outcome.ProviderMessageID)
+	}
+	err := p.write(ctx, func(writeCtx context.Context) error {
+		return p.store.MarkSent(writeCtx, p.cfg.Channel, job.ID, outcome.ProviderMessageID)
+	})
+	p.finishWrite(m, job.ID, "mark_sent", err, true)
+}
+
+func (p *Pipeline) handlePermanent(ctx context.Context, m Message, job domainmessage.Job, outcome domainmessage.Outcome) {
+	if outcome.HTTPStatus > 0 {
+		logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=provider status=%d", job.ID, outcome.HTTPStatus)
+	} else {
+		logus.Logf(logus.LevelWarn, "permanent failure; job_id=%s class=permanent", job.ID)
+	}
+	p.fail(ctx, m, job.ID, outcome.Detail)
+}
+
+func (p *Pipeline) handleTemporary(ctx context.Context, m Message, envelope domainmessage.Envelope, job domainmessage.Job, deadline time.Time, outcome domainmessage.Outcome) {
+	if outcome.HTTPStatus == 401 || outcome.HTTPStatus == 403 {
+		logus.Logf(logus.LevelError, "provider auth error; job_id=%s status=%d", job.ID, outcome.HTTPStatus)
+	}
+	delay := p.cfg.Policy.Delay(job.Attempts)
+	if p.cfg.Now().Add(delay).After(deadline) {
+		logus.Logf(logus.LevelWarn, "delivery failed; job_id=%s reason=delivery window exceeded class=temporary", job.ID)
+		p.fail(ctx, m, job.ID, "delivery window exceeded: "+outcome.Detail)
+		return
+	}
+	err := p.write(ctx, func(writeCtx context.Context) error {
+		return p.store.MarkRetrying(writeCtx, p.cfg.Channel, job.ID, outcome.Detail)
+	})
+	if !p.finishWrite(m, job.ID, "mark_retrying", err, false) {
+		return
+	}
+	delayLabel := domainmessage.DelayLabel(delay)
+	if !p.publish(ctx, p.cfg.RetryQueuePrefix+delayLabel, envelope.JobID, m.Body(), job.Attempts) {
+		// The job is already retrying, so the header-less main delivery must go to the DLQ.
+		_ = m.RejectDiscard()
+		return
+	}
+	logus.Logf(logus.LevelInfo, "retry scheduled; job_id=%s attempt=%d delay=%s", job.ID, job.Attempts, delayLabel)
+	_ = m.Ack()
 }
 
 func (p *Pipeline) fail(ctx context.Context, m Message, jobID, detail string) {

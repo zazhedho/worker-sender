@@ -284,7 +284,7 @@ func (s *testStore) Status(context.Context, string, string) (string, bool, error
 	s.statusCalls++
 	return s.status, s.status != "", s.statusErr
 }
-func (s *testStore) MarkSent(_ context.Context, _, _ string, providerID string) error {
+func (s *testStore) MarkSent(_ context.Context, _, _, providerID string) error {
 	s.markSent++
 	s.providerID = providerID
 	return nextTestError(&s.markSentErrors)

@@ -1,7 +1,7 @@
 GOLANGCI_LINT ?= $(shell go env GOPATH)/bin/golangci-lint
 GOLANGCI_LINT_VERSION := v2.15.0
 
-.PHONY: lint fmt test lint-install run debug
+.PHONY: lint fmt test lint-install run debug hook-install
 
 lint:
 	@echo "Running golangci-lint..."
@@ -30,3 +30,8 @@ run:
 
 debug: lint
 	@go run ./cmd/worker
+
+hook-install:
+	@git config core.hooksPath .githooks
+	@chmod +x .githooks/pre-commit .githooks/pre-push
+	@echo "Git hooks installed. Commits run lint; pushes run lint and tests."

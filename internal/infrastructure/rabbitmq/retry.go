@@ -95,6 +95,10 @@ func (p *RetryPublisher) Publish(ctx context.Context, retryQueue, messageID stri
 	if !acked {
 		return ErrNack
 	}
+	return returnedMessageError(returns, messageID)
+}
+
+func returnedMessageError(returns <-chan amqp.Return, messageID string) error {
 	for {
 		select {
 		case returned, ok := <-returns:
@@ -130,8 +134,10 @@ func (p *RetryPublisher) run() {
 			backoff = time.Second
 			select {
 			case <-p.stop:
-			case <-connClosed:
-			case <-channelClosed:
+			case closeErr := <-connClosed:
+				logCloseError(closeErr, "connection")
+			case closeErr := <-channelClosed:
+				logCloseError(closeErr, "channel")
 			}
 			p.clearConnection(conn)
 			_ = channel.Close()
@@ -146,6 +152,12 @@ func (p *RetryPublisher) run() {
 			return
 		}
 		backoff = nextBackoff(backoff)
+	}
+}
+
+func logCloseError(err *amqp.Error, component string) {
+	if err != nil {
+		logus.Logf(logus.LevelWarn, "retry publisher %s closed; class=broker reconnecting=true", component)
 	}
 }
 

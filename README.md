@@ -26,7 +26,7 @@ Unit tests use `httptest` for Brevo. Integration tests require disposable Postgr
 go test -race -count=1 -p 1 ./...
 ```
 
-`make lint` runs the configured Go linter.
+`make lint` runs the configured Go linter. Install the repository's commit and push checks with `make hook-install`; commits run lint, and pushes run lint and tests.
 
 ## Deploy
 
