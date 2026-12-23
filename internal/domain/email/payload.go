@@ -60,7 +60,7 @@ func DecodePayloadV1(raw []byte) (PayloadV1, error) {
 	if err := decoder.Decode(&payload); err != nil {
 		return PayloadV1{}, errors.New("invalid payload")
 	}
-	if err := decoder.Decode(&struct{}{}); err != io.EOF {
+	if decoder.Decode(&struct{}{}) != io.EOF {
 		return PayloadV1{}, errors.New("invalid payload")
 	}
 	if err := payload.Validate(); err != nil {
@@ -70,8 +70,15 @@ func DecodePayloadV1(raw []byte) (PayloadV1, error) {
 }
 
 func validateNestedRequired(fields map[string]json.RawMessage) error {
+	if err := validateSenderRequired(fields["from"]); err != nil {
+		return err
+	}
+	return validateAttachmentsRequired(fields["attachments"])
+}
+
+func validateSenderRequired(raw json.RawMessage) error {
 	var sender map[string]json.RawMessage
-	if err := json.Unmarshal(fields["from"], &sender); err != nil || sender == nil {
+	if err := json.Unmarshal(raw, &sender); err != nil || sender == nil {
 		return errors.New("invalid from field")
 	}
 	for _, key := range []string{"email", "name"} {
@@ -79,8 +86,12 @@ func validateNestedRequired(fields map[string]json.RawMessage) error {
 			return fmt.Errorf("missing from.%s field", key)
 		}
 	}
+	return nil
+}
+
+func validateAttachmentsRequired(raw json.RawMessage) error {
 	var attachments []json.RawMessage
-	if err := json.Unmarshal(fields["attachments"], &attachments); err != nil || attachments == nil {
+	if err := json.Unmarshal(raw, &attachments); err != nil || attachments == nil {
 		return errors.New("invalid attachments field")
 	}
 	for i, raw := range attachments {
@@ -104,6 +115,13 @@ func (p PayloadV1) Validate() error {
 	if !validEmail(p.From.Email) || !validEmail(p.To) || (p.ReplyTo != nil && !validEmail(*p.ReplyTo)) {
 		return errors.New("invalid email address")
 	}
+	if err := validateTextLengths(p); err != nil {
+		return err
+	}
+	return validateAttachments(p.Attachments)
+}
+
+func validateTextLengths(p PayloadV1) error {
 	for _, field := range []struct {
 		name  string
 		value string
@@ -114,8 +132,12 @@ func (p PayloadV1) Validate() error {
 			return fmt.Errorf("invalid %s length", field.name)
 		}
 	}
+	return nil
+}
+
+func validateAttachments(attachments []Attachment) error {
 	var total int
-	for _, attachment := range p.Attachments {
+	for _, attachment := range attachments {
 		nameLength := utf8.RuneCountInString(attachment.Name)
 		if nameLength == 0 || nameLength > 255 {
 			return errors.New("invalid attachment name")

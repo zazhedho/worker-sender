@@ -22,6 +22,15 @@ type ConsumerSpec struct {
 	RetryQueues           []RetryQueue
 }
 
+type consumerSession struct {
+	conn          *amqp.Connection
+	channel       *amqp.Channel
+	deliveries    <-chan amqp.Delivery
+	tag           string
+	connClosed    <-chan *amqp.Error
+	channelClosed <-chan *amqp.Error
+}
+
 type Delivery interface {
 	Body() []byte
 	Header(name string) (any, bool)
@@ -87,7 +96,8 @@ func (c *Consumer) run(ctx, handlerCtx context.Context, handle func(context.Cont
 		if err == nil {
 			c.setState(conn, channel, true)
 			logus.Logf(logus.LevelInfo, "consumer started; queue=%s concurrency=%d", c.spec.Queue, c.spec.Concurrency)
-			stopping := c.consume(ctx, handlerCtx, conn, channel, deliveries, tag, connClosed, channelClosed, handle)
+			session := consumerSession{conn, channel, deliveries, tag, connClosed, channelClosed}
+			stopping := c.consume(ctx, handlerCtx, session, handle)
 			c.setState(conn, nil, false)
 			_ = channel.Close()
 			_ = conn.Close()
@@ -152,10 +162,48 @@ func (c *Consumer) connect() (*amqp.Connection, *amqp.Channel, <-chan amqp.Deliv
 	return conn, channel, deliveries, tag, connClosed, channelClosed, nil
 }
 
-func (c *Consumer) consume(ctx, handlerCtx context.Context, conn *amqp.Connection, channel *amqp.Channel, deliveries <-chan amqp.Delivery, tag string, connClosed, channelClosed <-chan *amqp.Error, handle func(context.Context, Delivery)) bool {
+func (c *Consumer) consume(ctx, handlerCtx context.Context, session consumerSession, handle func(context.Context, Delivery)) bool {
 	jobs := make(chan amqp.Delivery)
-	var workers sync.WaitGroup
-	for range c.spec.Concurrency {
+	workers := startDeliveryWorkers(handlerCtx, c.spec.Concurrency, jobs, handle)
+	stop := func(draining bool) bool {
+		c.setState(session.conn, nil, false)
+		if draining {
+			c.drain(session, jobs, workers)
+			return true
+		}
+		close(jobs)
+		workers.Wait()
+		return false
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return stop(true)
+		case _, ok := <-session.connClosed:
+			c.logClosedStream(ctx, "consumer connection closed; queue=%s class=connection reconnecting=true")
+			if !ok || ctx.Err() == nil {
+				return stop(false)
+			}
+		case _, ok := <-session.channelClosed:
+			c.logClosedStream(ctx, "consumer channel closed; queue=%s class=channel reconnecting=true")
+			if !ok || ctx.Err() == nil {
+				return stop(false)
+			}
+		case delivery, ok := <-session.deliveries:
+			if !ok {
+				c.logClosedStream(ctx, "consumer delivery stream closed; queue=%s class=channel reconnecting=true")
+				return stop(false)
+			}
+			if !dispatchDelivery(ctx, jobs, delivery) {
+				return stop(true)
+			}
+		}
+	}
+}
+
+func startDeliveryWorkers(handlerCtx context.Context, concurrency int, jobs <-chan amqp.Delivery, handle func(context.Context, Delivery)) *sync.WaitGroup {
+	workers := &sync.WaitGroup{}
+	for range concurrency {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -168,62 +216,40 @@ func (c *Consumer) consume(ctx, handlerCtx context.Context, conn *amqp.Connectio
 			}
 		}()
 	}
+	return workers
+}
 
-	stop := func(draining bool) bool {
-		c.setState(conn, nil, false)
-		if draining {
-			_ = channel.Cancel(tag, false)
-			for {
-				select {
-				case delivery, ok := <-deliveries:
-					if !ok {
-						close(jobs)
-						workers.Wait()
-						return true
-					}
-					_ = delivery.Nack(false, true)
-				default:
-					close(jobs)
-					workers.Wait()
-					return true
-				}
-			}
-		}
-		close(jobs)
-		workers.Wait()
+func (c *Consumer) logClosedStream(ctx context.Context, message string) {
+	if ctx.Err() == nil {
+		logus.Logf(logus.LevelWarn, message, c.spec.Queue)
+	}
+}
+
+func dispatchDelivery(ctx context.Context, jobs chan<- amqp.Delivery, delivery amqp.Delivery) bool {
+	select {
+	case jobs <- delivery:
+		return true
+	case <-ctx.Done():
+		_ = delivery.Nack(false, true)
 		return false
 	}
+}
+
+func (c *Consumer) drain(session consumerSession, jobs chan amqp.Delivery, workers *sync.WaitGroup) {
+	_ = session.channel.Cancel(session.tag, false)
 	for {
 		select {
-		case <-ctx.Done():
-			return stop(true)
-		case _, ok := <-connClosed:
-			if ctx.Err() == nil {
-				logus.Logf(logus.LevelWarn, "consumer connection closed; queue=%s class=connection reconnecting=true", c.spec.Queue)
-			}
-			if !ok || ctx.Err() == nil {
-				return stop(false)
-			}
-		case _, ok := <-channelClosed:
-			if ctx.Err() == nil {
-				logus.Logf(logus.LevelWarn, "consumer channel closed; queue=%s class=channel reconnecting=true", c.spec.Queue)
-			}
-			if !ok || ctx.Err() == nil {
-				return stop(false)
-			}
-		case delivery, ok := <-deliveries:
+		case delivery, ok := <-session.deliveries:
 			if !ok {
-				if ctx.Err() == nil {
-					logus.Logf(logus.LevelWarn, "consumer delivery stream closed; queue=%s class=channel reconnecting=true", c.spec.Queue)
-				}
-				return stop(false)
+				close(jobs)
+				workers.Wait()
+				return
 			}
-			select {
-			case jobs <- delivery:
-			case <-ctx.Done():
-				_ = delivery.Nack(false, true)
-				return stop(true)
-			}
+			_ = delivery.Nack(false, true)
+		default:
+			close(jobs)
+			workers.Wait()
+			return
 		}
 	}
 }

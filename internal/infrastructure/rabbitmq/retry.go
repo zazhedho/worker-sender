@@ -95,6 +95,10 @@ func (p *RetryPublisher) Publish(ctx context.Context, retryQueue, messageID stri
 	if !acked {
 		return ErrNack
 	}
+	return returnedMessageError(returns, messageID)
+}
+
+func returnedMessageError(returns <-chan amqp.Return, messageID string) error {
 	for {
 		select {
 		case returned, ok := <-returns:

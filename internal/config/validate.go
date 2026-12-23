@@ -9,10 +9,29 @@ import (
 )
 
 func (c Config) Validate() error {
+	problems := validateApp(c)
+	problems = append(problems, validateDatabase(c)...)
+	problems = append(problems, validateRabbitMQ(c)...)
+	problems = append(problems, validateBrevo(c)...)
+	problems = append(problems, validateWorker(c)...)
+	problems = append(problems, validateHealth(c)...)
+	problems = append(problems, validateSecrets(c)...)
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func validateApp(c Config) []string {
 	var problems []string
 	if strings.TrimSpace(c.App.Env) == "" {
 		problems = append(problems, "APP_ENV is required")
 	}
+	return problems
+}
+
+func validateDatabase(c Config) []string {
+	var problems []string
 	if c.Database.URL == "" {
 		for key, value := range map[string]string{
 			"DB_HOST": c.Database.Host, "DB_PORT": c.Database.Port,
@@ -26,11 +45,21 @@ func (c Config) Validate() error {
 	if c.Database.URL == "" && c.Database.Port != "" && !validPort(c.Database.Port) {
 		problems = append(problems, "DB_PORT must be a number between 1 and 65535")
 	}
+	return problems
+}
+
+func validateRabbitMQ(c Config) []string {
+	var problems []string
 	if c.RabbitMQ.URL == "" {
 		problems = append(problems, "RABBITMQ_URL is required")
 	} else if !validURL(c.RabbitMQ.URL, "amqp", "amqps") {
 		problems = append(problems, "RABBITMQ_URL must be an AMQP URL")
 	}
+	return problems
+}
+
+func validateBrevo(c Config) []string {
+	var problems []string
 	if strings.TrimSpace(c.Brevo.APIKey) == "" {
 		problems = append(problems, "BREVO_API_KEY is required")
 	}
@@ -40,22 +69,34 @@ func (c Config) Validate() error {
 	if c.Brevo.Timeout <= 0 {
 		problems = append(problems, "BREVO_TIMEOUT must be greater than zero")
 	}
+	return problems
+}
+
+func validateWorker(c Config) []string {
+	var problems []string
 	if c.Worker.Concurrency <= 0 {
 		problems = append(problems, "WORKER_CONCURRENCY must be greater than zero")
 	}
 	if c.Worker.ShutdownTimeout < c.Brevo.Timeout+35*time.Second {
 		problems = append(problems, "SHUTDOWN_TIMEOUT must be at least BREVO_TIMEOUT + 30s + 5s")
 	}
+	return problems
+}
+
+func validateHealth(c Config) []string {
+	var problems []string
 	if c.Health.Addr == "" {
 		problems = append(problems, "HEALTH_ADDR is required")
 	}
+	return problems
+}
+
+func validateSecrets(c Config) []string {
+	var problems []string
 	if c.App.Env != "development" && c.hasPlaceholderSecrets() {
 		problems = append(problems, "placeholder secrets are not allowed outside development")
 	}
-	if len(problems) > 0 {
-		return errors.New(strings.Join(problems, "; "))
-	}
-	return nil
+	return problems
 }
 
 func validURL(raw string, schemes ...string) bool {

@@ -43,19 +43,24 @@ func TestRetryReturnsToMainQueueAfterTTL(t *testing.T) {
 			t.Fatal(err)
 		}
 		if ok {
-			if got := delivery.Headers["x-sender-attempt"]; !attemptEquals(got, 3) {
-				t.Fatalf("x-sender-attempt = %#v, want 3", got)
-			}
-			for key := range delivery.Headers {
-				if strings.HasPrefix(key, "x-custom-") {
-					t.Fatalf("custom header %q was copied", key)
-				}
-			}
+			assertRetriedDelivery(t, delivery)
 			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("retry message did not return to the main queue")
+}
+
+func assertRetriedDelivery(t *testing.T, delivery amqp.Delivery) {
+	t.Helper()
+	if got := delivery.Headers["x-sender-attempt"]; !attemptEquals(got, 3) {
+		t.Fatalf("x-sender-attempt = %#v, want 3", got)
+	}
+	for key := range delivery.Headers {
+		if strings.HasPrefix(key, "x-custom-") {
+			t.Fatalf("custom header %q was copied", key)
+		}
+	}
 }
 
 func TestRetryPublishUnroutableFails(t *testing.T) {
